@@ -35,6 +35,35 @@ def is_gost_scale(label: str) -> bool:
 GENERATED = ("spec", "tt", "textdoc")    # таблицы и текст документа — не изображение детали, масштаб их не трогает
 
 
+def sheet_scale_factor(project) -> float:
+    """Масштаб координат чертежа; старые рамки без корректного масштаба считаются 1:1."""
+    try:
+        f = scale_factor((project.frame or {}).get("scale", "1:1"))
+        return f if 0 < f < float("inf") else 1.0
+    except ValueError:
+        return 1.0
+
+
+def scale_drawing_geometry(entities, origin, factor):
+    """Масштабировать изображение, сохранив номиналы размеров и высоту надписей."""
+    from . import edit2d
+
+    x, y = origin
+
+    def transform(p):
+        return x + (p[0] - x) * factor, y + (p[1] - y) * factor
+
+    for e in entities:
+        edit2d._map_points(e, transform)
+        if e["type"] in ("circle", "arc", "diadim", "raddim"):
+            e["r"] *= factor
+        if e["type"] in ("dim", "diadim", "raddim"):
+            e["k"] = e.get("k", 1.0) / factor
+        if anchor := e.get("blk_at"):
+            anchor[:2] = transform(anchor)
+            anchor[3] *= factor
+
+
 def set_sheet_scale(project, label: str) -> float:
     """Масштаб листа из ряда ГОСТ 2.302: изображение масштабируется вокруг своего центра, размерные числа
     по-прежнему показывают натуральную величину (множитель k размера), высота надписей не меняется.
@@ -44,26 +73,11 @@ def set_sheet_scale(project, label: str) -> float:
         raise ValueError(f"масштаб {label} не из ряда ГОСТ 2.302: {', '.join(GOST_SCALES)}")
     if not project.frame:
         project.frame = default_frame()
-    try:
-        old = scale_factor(project.frame.get("scale", "1:1"))
-    except ValueError:
-        old = 1.0
-    new = scale_factor(label)
-    f = new / old
+    f = scale_factor(label) / sheet_scale_factor(project)
     ents = [e for e in project.drawing if e.get("gen") not in GENERATED]
     if ents and abs(f - 1) > 1e-12:
-        from . import edit2d
-
         x0, y0, x1, y1 = library.bounds(ents)
-        c = ((x0 + x1) / 2, (y0 + y1) / 2)
-        for e in ents:
-            edit2d._map_points(e, lambda p: (c[0] + (p[0] - c[0]) * f, c[1] + (p[1] - c[1]) * f))
-            if e["type"] in ("circle", "arc", "diadim", "raddim"):
-                e["r"] *= f
-            if e["type"] in ("dim", "diadim", "raddim"):
-                e["k"] = e.get("k", 1.0) / f              # число на размере — прежнее, натуральное
-            if e.get("blk_at"):
-                e["blk_at"][3] *= f
+        scale_drawing_geometry(ents, ((x0 + x1) / 2, (y0 + y1) / 2), f)
     project.frame["scale"] = label
     project.frame["scale_fixed"] = True                   # «Чертёж по модели» больше не подбирает масштаб сам
     return f

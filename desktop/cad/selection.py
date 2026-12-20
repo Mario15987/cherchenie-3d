@@ -232,12 +232,19 @@ def duplicate(entities, ids, dx=10.0, dy=-10.0) -> list[dict]:
     return batch
 
 
-def paste(entities, clip: list[dict], at=None, offset=(10.0, -10.0)) -> list[dict]:
+def paste(entities, clip: list[dict], at=None, offset=(10.0, -10.0), *, sheet_scale=1.0) -> list[dict]:
     """Вставить скопированное: левым нижним углом габарита в точку at (или со сдвигом от места копирования)."""
     if not clip:
         raise ValueError("буфер пуст: сначала Ctrl+C")
     batch = [edit2d._copy(e) for e in clip]
     x0, y0, _, _ = bounds(clip)
+    if sheet_scale != 1.0:
+        from .eskd import scale_drawing_geometry
+
+        scale_drawing_geometry(batch, (x0, y0), sheet_scale)
+        # Бумажные надписи сохраняют высоту, поэтому габарит надо пересчитать.
+        if at is not None:
+            x0, y0, _, _ = bounds(batch)
     dx, dy = (at[0] - x0, at[1] - y0) if at is not None else offset
     move(batch, dx, dy)
     edit2d._reblock(batch, clip)

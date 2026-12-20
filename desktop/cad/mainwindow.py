@@ -88,7 +88,7 @@ class MainWindow(QMainWindow):
         self.appearance_dlg: AppearanceDialog | None = None
         self.edit_fid: str | None = None                   # операция, чей эскиз открыт на редактирование
         self.ctx_editor: ContextEditor | None = None       # ПКМ-редактор у курсора
-        self._clipboard: list[dict] = []                   # Ctrl+C / Ctrl+V
+        self._clipboard: dict = {}                   # Ctrl+C / Ctrl+V
 
         # Поля сразу в цветах сохранённой темы — без вспышки светлых цветов по умолчанию.
         self.sketch = SketchView(self.project, "sketch", theme=self.themes.theme)
@@ -2078,25 +2078,26 @@ class MainWindow(QMainWindow):
         if not ids:
             self.hint.setText("Нечего копировать: сначала выделите объекты")
             return
-        self._clipboard = selection.clip_copy(v.target(), ids)
-        QApplication.clipboard().setText(json.dumps({"recad": 1, "entities": self._clipboard}, ensure_ascii=False))
+        self._clipboard = {"recad": 1, "entities": selection.clip_copy(v.target(), ids), "source_layer": v.layer}
+        QApplication.clipboard().setText(json.dumps(self._clipboard, ensure_ascii=False))
         self.hint.setText(f"Скопировано объектов: {len(ids)} — Ctrl+V вставит у курсора")
 
     def paste(self):
-        clip = self._clipboard
-        if not clip:
+        data = self._clipboard
+        if not data:
             try:
                 data = json.loads(QApplication.clipboard().text())
-                clip = data["entities"] if data.get("recad") else []
-            except (ValueError, TypeError, KeyError, AttributeError):
-                clip = []
+            except ValueError:
+                data = {}
+        clip = data.get("entities") if isinstance(data, dict) and data.get("recad") else []
         if not clip:
             self.hint.setText("Буфер пуст: сначала Ctrl+C")
             return
         v = self.cur2d()
         at = v.cursor if v.underMouse() else None
         made = []
-        if self._edit(lambda: made.extend(selection.paste(v.target(), clip, at))):
+        factor = eskd.sheet_scale_factor(self.project) if data.get("source_layer") == "sketch" and v is self.sheet else 1.0
+        if self._edit(lambda: made.extend(selection.paste(v.target(), clip, at, sheet_scale=factor))):
             v.select([x["id"] for x in made])
             self.hint.setText(f"Вставлено объектов: {len(made)}")
 
@@ -2110,7 +2111,7 @@ class MainWindow(QMainWindow):
     def ctx_dimension(self, v, eid):
         e = self.project.find(eid)
         if e is not None:
-            self._edit(lambda: v.target().append(selection.dimension_for(self.project, e)))
+            self._edit(lambda: v.target().append(v.nominal_dimension(selection.dimension_for(self.project, e))))
 
     def ctx_split(self, v, eid):
         made = []

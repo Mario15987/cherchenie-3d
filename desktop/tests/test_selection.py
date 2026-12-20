@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import json
 import math
 import unittest
 
@@ -18,10 +19,12 @@ from PySide6.QtCore import QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QAction, QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
-from cad import library, params  # noqa: E402
-from cad.dialogs import Ask  # noqa: E402
+from cad import library, params, selection  # noqa: E402
+from cad.dialogs import Ask
+from cad.dims import render  # noqa: E402
 from cad.mainwindow import MainWindow  # noqa: E402
-from cad.model import make_circle, make_line, make_rect  # noqa: E402
+from cad.model import make_circle, make_line, make_rect
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 
 class SelectionTest(unittest.TestCase):
@@ -102,6 +105,82 @@ class SelectionTest(unittest.TestCase):
         ed.fields[key].setValue(value)
         APP.processEvents()          # правка, затем панель перестраивается
         return self.w.ctx_editor
+
+    def _select_sheet_scale(self, label):
+        Ask.answers = {"gost_scale": label}
+        self.w.choose_sheet_scale()
+        APP.processEvents()
+        self.assertEqual(self.w.project.frame["scale"], label)
+
+    def test_paste_sketch_to_scaled_sheet(self):
+        w = self.w
+        original = make_line(20, 10, 120, 10)
+        existing = make_line(10, 10, 20, 10)
+        w.project.drawing.append(existing)
+        self._select_sheet_scale("1:2")
+        before = dict(w.project.drawing[0])
+        w.work.setCurrentIndex(0)
+        [eid] = self.put([original])
+        w.sketch.select([eid])
+        QTest.keyClick(w.sketch, Qt.Key_C, Qt.ControlModifier)
+        w.work.setCurrentIndex(1)
+        QTest.keyClick(w.sheet, Qt.Key_V, Qt.ControlModifier)
+        self.assertEqual(len(w.project.drawing), 2)
+        pasted = w.project.drawing[-1]
+        self.assertAlmostEqual(params.line_length(pasted), 50)
+        self.assertEqual(w.project.drawing[0], before)
+        self.assertAlmostEqual(params.line_length(w.project.entities[0]), 100)
+        w.ctx_dimension(w.sheet, pasted["id"])
+        self.assertEqual(render(w.project.drawing[-1]).texts[0][3], "100")
+
+        w.sheet.select([pasted["id"]])
+        QTest.keyClick(w.sheet, Qt.Key_C, Qt.ControlModifier)
+        QTest.keyClick(w.sheet, Qt.Key_V, Qt.ControlModifier)
+        self.assertAlmostEqual(params.line_length(w.project.drawing[-1]), 50)
+        self.undo()
+        self.assertEqual(len(w.project.drawing), 3)
+        self.undo()
+        self.undo()
+        self.assertEqual(w.project.drawing, [before])
+
+    def test_paste_sketch_one_to_one_and_legacy_clipboard(self):
+        w = self.w
+        [eid] = self.put([make_line(0, 0, 100, 0)])
+        w.sketch.select([eid])
+        w.copy_selection()
+        self._select_sheet_scale("1:1")
+        w.paste()
+        self.assertAlmostEqual(params.line_length(w.project.drawing[-1]), 100)
+        self._select_sheet_scale("1:2")
+        # Новое окно читает системный буфер; старый формат без источника не пересчитывается.
+        clip = QApplication.clipboard().text()
+        try:
+            w._clipboard = {}
+            w.paste()
+            self.assertAlmostEqual(params.line_length(w.project.drawing[-1]), 50)
+            data = json.loads(clip)
+            data.pop("source_layer")
+            QApplication.clipboard().setText(json.dumps(data))
+            w.paste()
+            self.assertAlmostEqual(params.line_length(w.project.drawing[-1]), 100)
+        finally:
+            QApplication.clipboard().setText(clip)
+
+    def test_scaled_paste_preserves_dimension_association_and_anchor(self):
+        circle = make_circle(80, 50, 20)
+        dim = selection.dimension_for(self.w.project, circle)
+        label = selection.make_text(90, 60, "А", 5)
+        circle.update(blk="block", blk_at=[80, 50, 0, 1])
+        out = selection.paste([], [circle, dim, label], at=(100, 200), sheet_scale=0.5)
+        np, nd, nt = out
+        self.assertEqual(selection.bounds(out)[:2], (100, 200))
+        self.assertEqual(np["r"], 10)
+        self.assertEqual(np["blk_at"], [np["cx"], np["cy"], 0, 0.5])
+        self.assertNotEqual(np["blk"], circle["blk"])
+        self.assertEqual(nd["ref"], np["id"])
+        self.assertIn("40", render(nd).texts[0][3])
+        self.assertEqual(nt["h"], 5)
+        self.assertEqual(circle["r"], 20)
 
     # ------------------------------------------------------------ 1. Shift/Ctrl+щелчок
     def test_1_shift_click_three_lines_batch_length_and_style(self):

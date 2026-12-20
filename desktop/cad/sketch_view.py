@@ -8,7 +8,7 @@ from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QTransform
 from PySide6.QtWidgets import QGraphicsPathItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView
 
-from . import edit2d
+from . import edit2d, eskd
 from . import geometry as geo
 from . import library
 from . import params
@@ -1076,6 +1076,13 @@ class SketchView(QGraphicsView):
     def _linear_dim_kind(tool):
         return {"dim_h": "horizontal", "dim_v": "vertical", "dim_a": "aligned"}[tool]
 
+    def nominal_dimension(self, dimension: dict) -> dict:
+        if self.layer != "sketch":
+            factor = eskd.sheet_scale_factor(self.project)
+            if factor != 1.0:
+                dimension["k"] = 1.0 / factor
+        return dimension
+
     def _linear_dim(self, a, b, c) -> dict:
         kind = self._linear_dim_kind(self.tool)
         if kind == "horizontal":
@@ -1085,7 +1092,7 @@ class SketchView(QGraphicsView):
         else:
             L = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
             off = (c[0] - a[0]) * -(b[1] - a[1]) / L + (c[1] - a[1]) * (b[0] - a[0]) / L
-        return make_dim(a[0], a[1], b[0], b[1], off, kind)
+        return self.nominal_dimension(make_dim(a[0], a[1], b[0], b[1], off, kind))
 
     # ------------------------------------------------------------ вставка элемента библиотеки
     def start_block(self, block_id: str, label: str | None = None):
@@ -1238,7 +1245,7 @@ class SketchView(QGraphicsView):
                 ang = math.degrees(math.atan2(y - c["cy"], x - c["cx"]))
                 mk = make_diadim if t == "dim_dia" else make_raddim
                 self.picked = []
-                self._add([{**mk(c["cx"], c["cy"], c["r"], ang), "ref": c["id"]}])
+                self._add([self.nominal_dimension({**mk(c["cx"], c["cy"], c["r"], ang), "ref": c["id"]})])
         elif t == "offset":
             if not self.picked:
                 eid = self.pick(x, y, CURVES)
