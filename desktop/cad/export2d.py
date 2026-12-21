@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 
-from .dims import render
+from .dims import render, text_box
 from .edit2d import hatch_segments
 from .geometry import tessellate_arc
 from .linestyles import DXF_LTYPE, STYLE_SPEC, shaped
@@ -105,6 +105,8 @@ def to_dxf(project, entities=None, with_frame=True) -> bytes:
                 (12, f(cx)), (22, f(cy)), (32, 0), (13, f(cx)), (23, f(cy)), (33, 0))
         elif kind == "text":
             x, y, h, s, ang, align = data
+            # ANSI_1251 не содержит Ø и □. DXF использует Unicode-экранирование.
+            s = "".join(c if c.encode("cp1251", "ignore") else f"\\U+{ord(c):04X}" for c in s)
             add((0, "TEXT"), (8, lay), (10, f(x)), (20, f(y)), (30, 0), (40, f(h)), (1, s), (50, f(ang)))
             if align != "left":
                 add((72, 1 if align == "center" else 2), (11, f(x)), (21, f(y)), (31, 0))
@@ -129,8 +131,9 @@ def drawing_bounds(project, entities, with_frame=True) -> tuple[float, float, fl
             xs += [p[0] for p in data]
             ys += [p[1] for p in data]
         elif kind == "text":
-            xs.append(data[0])
-            ys.append(data[1])
+            for x, y in text_box(*data):
+                xs.append(x)
+                ys.append(y)
     if not xs:
         return 0, 0, 100, 100
     return min(xs) - 5, min(ys) - 5, max(xs) + 5, max(ys) + 5

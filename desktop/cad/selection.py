@@ -10,7 +10,7 @@ import copy
 import math
 
 from . import edit2d
-from .dims import render
+from .dims import render, text_box
 from .geometry import tessellate_arc
 from .model import make_dim, make_diadim, make_line, make_raddim, make_text
 from .params import EPS, circle_axes, line_angle, line_length, rect_lines, set_param
@@ -36,10 +36,7 @@ def segments(e: dict) -> list[tuple]:
     d = render(e)
     out = list(d.segs)
     for x, y, h, s, ang, align in d.texts:   # строка надписи — прямоугольник по её габариту
-        w = 0.8 * h * len(s)
-        dx = {"center": -w / 2, "right": -w}.get(align, 0.0)
-        a = math.radians(ang)
-        pts = [(x + u * math.cos(a) - v * math.sin(a), y + u * math.sin(a) + v * math.cos(a)) for u, v in ((dx, 0), (dx + w, 0), (dx + w, h), (dx, h))]
+        pts = text_box(x, y, h, s, ang, align)
         out += [(*p, *q) for p, q in zip(pts, pts[1:] + pts[:1])]
     for tri in d.arrows:
         out += [(*p, *q) for p, q in zip(tri, tri[1:] + tri[:1])]
@@ -210,7 +207,7 @@ def perpendicular(entities, eid, length=None) -> dict:
 def dimension_for(project, e) -> dict:
     """Размер на объект — сразу ассоциативный: на отрезок параллельный, на окружность ⌀, на дугу R."""
     if e["type"] == "line":
-        off = max(8.0, line_length(e) * 0.1)
+        off = 10.0
         return {**make_dim(e["x1"], e["y1"], e["x2"], e["y2"], off, "aligned"), "refs": [[e["id"], "p1"], [e["id"], "p2"]]}
     if e["type"] == "circle":
         return {**make_diadim(e["cx"], e["cy"], e["r"], 45.0), "ref": e["id"]}
@@ -232,14 +229,20 @@ def duplicate(entities, ids, dx=10.0, dy=-10.0) -> list[dict]:
     return batch
 
 
-def paste(entities, clip: list[dict], at=None, offset=(10.0, -10.0), *, sheet_scale=1.0) -> list[dict]:
+def paste(entities, clip: list[dict], at=None, offset=(10.0, -10.0), *, sheet_scale=None) -> list[dict]:
     """Вставить скопированное: левым нижним углом габарита в точку at (или со сдвигом от места копирования)."""
     if not clip:
         raise ValueError("буфер пуст: сначала Ctrl+C")
     batch = [edit2d._copy(e) for e in clip]
     x0, y0, _, _ = bounds(clip)
-    if sheet_scale != 1.0:
+    if sheet_scale is not None:
         from .eskd import scale_drawing_geometry
+        from .model import new_id
+
+        view_id = new_id()
+        for e in batch:
+            e["dim_view"] = view_id
+            e.pop("manual_offset", None)
 
         scale_drawing_geometry(batch, (x0, y0), sheet_scale)
         # Бумажные надписи сохраняют высоту, поэтому габарит надо пересчитать.

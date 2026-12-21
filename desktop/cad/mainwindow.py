@@ -21,7 +21,7 @@ from .chat_panel import AttachmentBar, AttachWorker, ChatInput, DropCatcher, png
 from .context_editor import ContextEditor, Rows
 from .appearance import AppearanceDialog
 from .dialogs import AISettingsDialog, Ask, ask_form, quick_edit, warn
-from .dims import check_tolerance
+from .dims import PREFIXES, check_tolerance, placements
 from .export2d import drawing_bounds, to_dxf, to_svg
 from .eskd_panel import EskdPanel, NormDialog, SpecDialog, run_start_dialog
 from .inputpanel import ToolPanel
@@ -41,7 +41,7 @@ APP = APP_NAME
 FILTER = f"Проект «{APP}» (*.k3d)"
 OPS = [("add", "объединение"), ("cut", "вычитание"), ("intersect", "пересечение")]
 FIELD_NAMES = {"x1": "X1", "y1": "Y1", "x2": "X2", "y2": "Y2", "cx": "Центр X", "cy": "Центр Y", "r": "Радиус", "a0": "Угол начала",
-               "a1": "Угол 1", "a2": "Угол 2", "off": "Вынос", "ang": "Угол полки", "rad": "Радиус дуги", "x": "X", "y": "Y",
+               "a1": "Угол 1", "a2": "Угол 2", "off": "Отступ, мм", "ang": "Угол полки", "rad": "Радиус дуги", "x": "X", "y": "Y",
                "step": "Шаг", "angle": "Угол"}
 FEATURE_GLYPH = {"extrude": "⬆", "revolve": "⟳", "shell": "▢", "fillet3d": "◜", "chamfer3d": "◸"}
 
@@ -799,6 +799,37 @@ class MainWindow(QMainWindow):
         if d is not None and abs(params.dim_value(d) - value) > 1e-9:
             self._edit(lambda: params.drive_dim(self.project, d, value))
 
+    def _linear_rows(self, rows, e):
+        eid = e["id"]
+        prefix = QComboBox()
+        prefix.setEditable(True)
+        prefix.addItems(["Нет", *PREFIXES[1:]])
+        prefix.setCurrentText(e.get("prefix") or "Нет")
+        prefix.setToolTip("Выберите обозначение или введите свой префикс")
+
+        def apply_prefix():
+            value = prefix.currentText()
+            self._set_field(eid, "prefix", "" if value == "Нет" else value)
+
+        prefix.activated.connect(lambda _: apply_prefix())
+        prefix.lineEdit().editingFinished.connect(apply_prefix)
+        rows.fields["prefix"] = prefix
+        rows.form.addRow("Префикс", prefix)
+        rows.text("suffix", "Суффикс", e.get("suffix", ""), lambda x: self._set_field(eid, "suffix", x))
+        rows.combo("text_placement", "Число", placements(e), e.get("text_placement", "auto"),
+                   lambda x: self._set_field(eid, "text_placement", x))
+
+    def _apply_dim_fields(self, e, values):
+        if "text_placement" in values and values["text_placement"] != e.get("text_placement"):
+            for key in ("text_shift", "shelf", "shelf_end"):
+                e.pop(key, None)
+        if "off" in values and values["off"] != e.get("off") and e in self.project.drawing:
+            e["manual_offset"] = True
+        e.update(values)
+        if e["type"] == "dim":
+            from .dim_layout import avoid_extensions
+            avoid_extensions(self.project.container_of(e["id"]))
+
     def _fill_props(self, kind=None, key=None):
         self._clear_props()
         if kind is None and self.sel_feature and self.work.currentIndex() == 2 and self.project.feature(self.sel_feature):
@@ -851,6 +882,9 @@ class MainWindow(QMainWindow):
                 for field in ops.NUMERIC.get(e["type"], ()):
                     lo = 1e-3 if field in ("r", "step", "h") else -1e5
                     self.props_form.addRow(FIELD_NAMES.get(field, field), self._spin(e[field], lambda v, f=field, eid=key: self._set_field(eid, f, v), lo=lo, dec=3, key=field))
+            if e["type"] == "dim":
+                self.prop_rows = Rows(self.props_form)
+                self._linear_rows(self.prop_rows, e)
             if e["type"] in ("dim", "diadim", "raddim") and params.associative(e):
                 lab = QLabel("Управляющий размер: новое значение меняет геометрию")
                 lab.setObjectName("hint")
@@ -927,7 +961,7 @@ class MainWindow(QMainWindow):
     def _set_field(self, eid, field, value):
         e = self.project.find(eid)
         if e and e.get(field) != value:
-            self._edit(lambda: e.__setitem__(field, value))
+            self._edit(lambda: self._apply_dim_fields(e, {field: value}))
 
     def _set_feature(self, fid, field, value):
         f = self.project.feature(fid)
@@ -1384,6 +1418,10 @@ class MainWindow(QMainWindow):
         if e["type"] in ("line", "circle", "arc"):
             fields.append(("style", "Тип линии", "choice", e["style"], [(k, STYLE_LABEL[k]) for k in STYLES]))
         note = ""
+        if e["type"] == "dim":
+            fields += [("prefix", "Префикс", "combo_text", e.get("prefix", ""), list(PREFIXES)),
+                       ("suffix", "Суффикс", "text", e.get("suffix", "")),
+                       ("text_placement", "Положение числа", "choice", e.get("text_placement", "auto"), placements(e))]
         if e["type"] in ("dim", "diadim", "raddim", "angdim"):
             fields += [("tol", "Допуск / квалитет", "combo_text", e.get("tol", ""), ["", "H7", "H7/g6", "h9", "js6", "±0,1", "±0,05", "+0,2/-0,1"]),
                        ("text", "Свой текст (вместо значения)", "text", e.get("text", ""))]
@@ -1408,7 +1446,7 @@ class MainWindow(QMainWindow):
                 raise ValueError("радиус должен быть больше нуля")
             if e["type"] == "text" and v.get("h", 1) <= 0:
                 raise ValueError("высота шрифта должна быть больше нуля")
-            e.update(v)
+            self._apply_dim_fields(e, v)
         self._edit(fn)
 
     def edit_frame(self):
@@ -1957,6 +1995,9 @@ class MainWindow(QMainWindow):
                           ("dup", "Дублировать", lambda: self.duplicate_selection(v)), ("del", "Удалить", self.delete_selected)])
         elif kind == "dim":
             rows.title(entity_label(e))
+            if e["type"] == "dim":
+                rows.spin("off", "Отступ, мм", e["off"], lambda x: self._set_field(eid, "off", x))
+                self._linear_rows(rows, e)
             if params.associative(e):
                 rows.spin("value", "Значение (управляющее)", params.dim_value(e), lambda x: self._set_dim_value(eid, x), 0.01, 1e6)
             if e["type"] != "leader":
@@ -2096,7 +2137,7 @@ class MainWindow(QMainWindow):
         v = self.cur2d()
         at = v.cursor if v.underMouse() else None
         made = []
-        factor = eskd.sheet_scale_factor(self.project) if data.get("source_layer") == "sketch" and v is self.sheet else 1.0
+        factor = eskd.sheet_scale_factor(self.project) if data.get("source_layer") == "sketch" and v is self.sheet else None
         if self._edit(lambda: made.extend(selection.paste(v.target(), clip, at, sheet_scale=factor))):
             v.select([x["id"] for x in made])
             self.hint.setText(f"Вставлено объектов: {len(made)}")

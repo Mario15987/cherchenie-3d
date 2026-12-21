@@ -13,7 +13,7 @@ from . import geometry as geo
 from . import library
 from . import params
 from . import selection
-from .dims import pick_distance, render
+from .dims import dot, drag_text, linear_axes, pick_distance, render, text_width
 from .dynhud import DynHud
 from .linestyles import shaped
 from .model import (
@@ -330,12 +330,12 @@ class SketchView(QGraphicsView):
         for tri in d.arrows:
             self.scene_.addPolygon(QPolygonF([QPointF(*p) for p in tri]), QPen(Qt.NoPen), QBrush(color))
         for x, y, h, s, ang, align in d.texts:
-            self._add_text(x, y, h, s, ang, align, color)
+            self._add_text(x, y, h, s, ang, align, color, t == "dim")
 
     def line_k(self) -> float:
         return min(2.8, max(1.0, float(self.project.eskd.get("s", 0.5)) / 0.5))
 
-    def _add_text(self, x, y, h, s, ang, align, color):
+    def _add_text(self, x, y, h, s, ang, align, color, linear=False):
         t = QGraphicsSimpleTextItem(s)
         f = QFont("Arial")
         f.setItalic(bool(self.project.eskd.get("slant", True)))   # ГОСТ 2.304: с наклоном около 75° или прямой
@@ -346,7 +346,9 @@ class SketchView(QGraphicsView):
         t.setBrush(QBrush(color))
         br = t.boundingRect()
         dx = {"center": -br.width() / 2, "right": -br.width()}.get(align, 0.0)
-        t.setTransform(QTransform().translate(x, y).rotate(ang).scale(1, -1).translate(dx, -br.height() * 0.8))
+        # Ограничиваем ширину фактического шрифта систем с разным DPI.
+        kx = min(1., text_width(s, h) / max(br.width(), 0.01)) if linear else 1.
+        t.setTransform(QTransform().translate(x, y).rotate(ang).scale(kx, -1).translate(dx, -br.height() * 0.8))
         self.scene_.addItem(t)
 
     # ------------------------------------------------------------ привязки
@@ -628,7 +630,7 @@ class SketchView(QGraphicsView):
             return None
         sel = set(self.selected)
         ents = [e for e in self.target() if e["id"] in sel]
-        if len(ents) == 1 and ents[0]["type"] in CURVES:
+        if len(ents) == 1 and (ents[0]["type"] in CURVES or ents[0]["type"] == "dim"):
             return ents
         if len(ents) == 4:
             lines = params.rect_lines(self.target(), ents[0]["id"])
@@ -644,6 +646,9 @@ class SketchView(QGraphicsView):
             x, y, w, h = params.rect_info(ents)
             return [(x, y, "c00"), (x + w, y, "c10"), (x + w, y + h, "c11"), (x, y + h, "c01")]
         e = ents[0]
+        if e["type"] == "dim":
+            a, b = [tri[0] for tri in render(e).arrows]
+            return [((a[0]+b[0])/2, (a[1]+b[1])/2, "dim_offset")]
         if e["type"] == "line":
             return [(e["x1"], e["y1"], "p1"), (e["x2"], e["y2"], "p2"), ((e["x1"] + e["x2"]) / 2, (e["y1"] + e["y2"]) / 2, "mid")]
         cx, cy, r = e["cx"], e["cy"], e["r"]
@@ -678,6 +683,19 @@ class SketchView(QGraphicsView):
             return
         d["moved"] = True
         role, ents, orig = d["role"], d["ents"], d["orig"]
+        if role in ("dim_offset", "dim_text"):
+            e, before = ents[0], orig[0]
+            delta = x - d["start"][0], y - d["start"][1]
+            if role == "dim_offset":
+                e["off"] = before["off"] + dot(delta, linear_axes(before)[1])
+                if self.layer == "drawing":
+                    e["manual_offset"] = True
+                self._hud_msg = f"Отступ: {e['off']:.2f} мм"
+            else:
+                drag_text(e, before, delta)
+                self._hud_msg = "Вдоль линии — сдвиг числа, поперёк — полка"
+            self.rebuild()
+            return
         dx, dy = sx - d["start"][0], sy - d["start"][1]
         if len(ents) == 4:
             x0, y0, w, h = params.rect_info(orig)
@@ -719,6 +737,9 @@ class SketchView(QGraphicsView):
         if d is None:
             return
         if d["moved"]:
+            if d["role"] in ("dim_offset", "dim_text"):
+                from .dim_layout import avoid_extensions
+                avoid_extensions(self.target())
             self.rebuild()
             self.edited.emit()
         else:
@@ -830,10 +851,13 @@ class SketchView(QGraphicsView):
         if self.tool == "select":
             add = bool(ev.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier))   # Shift или Ctrl — добавить/снять
             grip = self.grip_at(x, y)
-            if grip and not add:
+            if grip and not add and grip[2] != "dim_offset":
                 self.begin_drag(grip[0], grip[1], grip[2])
                 return
             best = self.pick(x, y)
+            if grip and not add and best is None:
+                self.begin_drag(x, y, grip[2])
+                return
             if best is None:   # пустое место: рамка (без движения — снять выделение)
                 mode = "toggle" if ev.modifiers() & Qt.ControlModifier else "add" if add else None
                 self._box = {"start": (x, y), "cur": (x, y), "add": add, "mode": mode}
@@ -847,6 +871,18 @@ class SketchView(QGraphicsView):
                 self.select(group)
             elif len(self.selected) > len(group):
                 only = group
+            if len(self.selected) == 1:
+                obj = self.project.find(best)
+                if obj and obj["type"] == "dim":
+                    drawing = render(obj)
+                    tx, ty, h, text, angle, _ = drawing.texts[0]
+                    r = math.radians(angle)
+                    relative = x - tx, y - ty
+                    along = dot(relative, (math.cos(r), math.sin(r)))
+                    above = dot(relative, (-math.sin(r), math.cos(r)))
+                    on_text = abs(along) <= text_width(text, h) / 2 and -0.3 <= above <= h + 0.3
+                    self.begin_drag(x, y, "dim_text" if on_text else "dim_offset")
+                    return
             self.begin_move(x, y)   # зажатая ЛКМ на выбранном — перенос всей группы
             self._move["only"] = only
             return

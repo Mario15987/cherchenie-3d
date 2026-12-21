@@ -112,12 +112,13 @@ def make_rect(x, y, w, h, style="main") -> list[dict]:
 
 
 # ---------------------------------------------------------------- размеры и обозначения
-def make_dim(x1, y1, x2, y2, off=8.0, kind="aligned") -> dict:
+def make_dim(x1, y1, x2, y2, off=8.0, kind="aligned", *, prefix="", suffix="", text_placement="auto") -> dict:
     """Линейный размер. kind: aligned (параллельный), horizontal, vertical. off — вынос размерной линии, мм."""
     if kind not in ("aligned", "horizontal", "vertical"):
         raise ValueError("вид линейного размера: aligned, horizontal или vertical")
     return {"id": new_id(), "type": "dim", "style": "thin", "kind": kind, "x1": _num(x1, "x1"), "y1": _num(y1, "y1"),
-            "x2": _num(x2, "x2"), "y2": _num(y2, "y2"), "off": _num(off, "off"), "tol": "", "text": ""}
+            "x2": _num(x2, "x2"), "y2": _num(y2, "y2"), "off": _num(off, "off"),
+            "prefix": prefix, "suffix": suffix, "text_placement": text_placement, "tol": "", "text": ""}
 
 
 def make_diadim(cx, cy, r, ang=45.0) -> dict:
@@ -273,6 +274,10 @@ class Project:
             e.setdefault("style", "thin" if e.get("type") in DIMS + ("hatch",) else "main")
             if e.get("type") == "dim":
                 e.setdefault("kind", "aligned")
+                e.setdefault("off", 8.0)
+                e.setdefault("prefix", "")
+                e.setdefault("suffix", "")
+                e.setdefault("text_placement", "auto")
             if e.get("type") in DIMS:
                 e.setdefault("tol", "")
                 e.setdefault("text", "") if e["type"] != "leader" else None

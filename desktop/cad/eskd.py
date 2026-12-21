@@ -48,6 +48,9 @@ def scale_drawing_geometry(entities, origin, factor):
     """Масштабировать изображение, сохранив номиналы размеров и высоту надписей."""
     from . import edit2d
 
+    from .dim_layout import avoid_extensions, layout_offsets
+
+    layout_offsets(entities, factor)
     x, y = origin
 
     def transform(p):
@@ -62,6 +65,7 @@ def scale_drawing_geometry(entities, origin, factor):
         if anchor := e.get("blk_at"):
             anchor[:2] = transform(anchor)
             anchor[3] *= factor
+    avoid_extensions(entities)
 
 
 def set_sheet_scale(project, label: str) -> float:

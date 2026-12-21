@@ -40,17 +40,11 @@ def check_tolerance(tol: str) -> str:
 
 
 def dim_text(e: dict, value: float, prefix: str = "") -> str:
-    if e.get("text"):
-        return e["text"]
-    s = prefix + fmt_num(value)
-    tol = e.get("tol", "")
-    if not tol:
-        return s
-    if tol.startswith("±"):
-        return s + tol.replace(" ", "")
-    if tol[0] in "+-":
-        return f"{s} ({tol.replace(' ', '')})"
-    return s + tol.replace(" ", "")
+    s = e.get("text") or prefix + fmt_num(value)
+    tol = (e.get("tol") or "").replace(" ", "")
+    if tol and not e.get("text"):
+        s += f" ({tol})" if tol[0] in "+-" else tol
+    return e.get("prefix", "") + s + e.get("suffix", "")
 
 
 def _arrow(tip, toward):
@@ -69,7 +63,9 @@ def _upright(ang):
 
 
 def text_width(s: str, h: float = TEXT_H) -> float:
-    return 0.62 * h * len(s)
+    # Ширина в мм листа, с запасом на наклон шрифта и широкие знаки.
+    return h * (0.25 + sum(0.82 if c.isdigit() else 0.48 if c in " .,:" else
+                           1.45 if c in "ШЩЖЮMW@" else 1.12 for c in s))
 
 
 def linear_value(e) -> float:
@@ -82,40 +78,147 @@ def linear_value(e) -> float:
     return math.hypot(e["x2"] - e["x1"], e["y2"] - e["y1"]) * k
 
 
+PREFIXES = ("", "Ø", "R", "□", "SØ", "SR", "M")
+GAP = 1.0
+
+
+def dot(p, u):
+    return p[0] * u[0] + p[1] * u[1]
+
+
+def shift(p, u, distance):
+    return p[0] + u[0] * distance, p[1] + u[1] * distance
+
+
+def linear_axes(e):
+    """u направлен вправо или вверх независимо от порядка точек. n задаёт знак off."""
+    if e["kind"] == "horizontal":
+        return (1., 0.), (0., 1.)
+    if e["kind"] == "vertical":
+        return (0., 1.), (1., 0.)
+    dx, dy = e["x2"] - e["x1"], e["y2"] - e["y1"]
+    length = math.hypot(dx, dy)
+    if not length:
+        return (1., 0.), (0., 1.)
+    u = dx / length, dy / length
+    n = -u[1], u[0]
+    if dx < 0 or (dx == 0 and dy < 0):
+        u = -u[0], -u[1]
+    return u, n
+
+
+def placements(e):
+    vertical = abs(linear_axes(e)[0][0]) < 1e-8
+    return [("auto", "Автоматически"), ("inside", "Внутри"),
+            ("outside_left", "Снизу" if vertical else "Слева"),
+            ("outside_right", "Сверху" if vertical else "Справа"), ("leader", "На полке")]
+
+
+def text_box(x, y, h, s, ang, align):
+    w = text_width(s, h)
+    left = {"center": -w / 2, "right": -w}.get(align, 0.)
+    r = math.radians(ang)
+    u = math.cos(r), math.sin(r)
+    n = -u[1], u[0]
+    return [shift(shift((x, y), u, a), n, b)
+            for a, b in ((left, 0), (left+w, 0), (left+w, h), (left, h))]
+
+
+def draw_linear(e):
+    d = Drawn()
+    u, n = linear_axes(e)
+    up = -u[1], u[0]
+    angle = math.degrees(math.atan2(u[1], u[0]))
+    p, q = (e["x1"], e["y1"]), (e["x2"], e["y2"])
+    pos = dot(p, n) + e.get("off", 8.)
+    points = []
+    for pt in (p, q):
+        distance = pos - dot(pt, n)
+        end = shift(pt, n, distance)
+        points.append(end)
+        start = shift(pt, n, math.copysign(min(GAP, abs(distance)), distance))
+        d.segs.append((*start, *shift(end, n, math.copysign(EXT, distance))))
+    a, b = sorted(points, key=lambda pt: dot(pt, u))
+    span = math.dist(a, b)
+    text = dim_text(e, linear_value(e))
+    width = text_width(text)
+    fits = span >= width + 2 * (GAP + ARROW_L)
+    mode = e.get("text_placement", "auto")
+    if mode == "auto":
+        mode = "inside" if fits else e.get("auto_side", "outside_right")
+    # На коротких размерах внешние стрелки имеют собственные продолжения.
+    sign = 1 if fits else -1
+    d.arrows = [_arrow(a, shift(a, u, sign)), _arrow(b, shift(b, u, -sign))]
+    tail = 0 if fits else ARROW_L + GAP
+    left, right = -tail, span + tail
+    if mode == "leader":
+        dx, dy = e.get("shelf", (width / 2 + 6, 6))
+        if abs(u[0]) < 1e-8:
+            base = b if dy >= 0 else a
+        else:
+            base = b if dx >= 0 else a
+        if "shelf_end" in e:
+            base = (a, b)[e["shelf_end"]]
+        sx = 1 if dx >= 0 else -1
+        center = (base[0] + sx * max(abs(dx), width / 2 + GAP), base[1] + dy)
+        elbow = (center[0] - sx * (width / 2 + GAP), center[1])
+        d.segs.extend([(*base, *elbow), (*elbow, center[0] + sx * (width / 2 + GAP), center[1])])
+        d.texts.append((center[0], center[1] + GAP, TEXT_H, text, 0., "center"))
+    else:
+        extra = e.get("text_shift", 0.)
+        if mode in ("outside_left", "outside_bottom"):
+            t = left - GAP - width / 2 - max(0., extra)
+            left = t - width / 2 - GAP
+        elif mode in ("outside_right", "outside_top"):
+            t = right + GAP + width / 2 + max(0., extra)
+            right = t + width / 2 + GAP
+        else:
+            room = max(0., (span - width) / 2 - GAP)
+            t = span / 2 + min(room, max(-room, extra))
+        anchor = shift(shift(a, u, t), up, GAP)
+        d.texts.append((*anchor, TEXT_H, text, angle, "center"))
+    d.segs.append((*shift(a, u, left), *shift(a, u, right)))
+    return d
+
+
+def text_center(d):
+    x, y, h, _, ang, _ = d.texts[0]
+    r = math.radians(ang)
+    return shift((x, y), (-math.sin(r), math.cos(r)), h / 2)
+
+
+def drag_text(e, original, delta):
+    """Перенос за центр надписи. Вдоль линии — продолжение, поперёк — полка."""
+    d = draw_linear(original)
+    a, b = [tri[0] for tri in d.arrows]
+    u, _ = linear_axes(original)
+    up = -u[1], u[0]
+    center = text_center(d)
+    cursor = center[0] + delta[0], center[1] + delta[1]
+    t = dot(cursor, u) - dot(a, u)
+    span = math.dist(a, b)
+    w = text_width(d.texts[0][3])
+    e.pop("shelf", None)
+    e.pop("shelf_end", None)
+    e.pop("text_shift", None)
+    if abs(dot(cursor, up) - dot(a, up) - GAP - TEXT_H / 2) > 4:
+        base = a if t < span / 2 else b
+        e.update(text_placement="leader", shelf=[cursor[0] - base[0], cursor[1] - base[1] - GAP - TEXT_H / 2])
+        e["shelf_end"] = 0 if base is a else 1
+    elif span >= w + 2 * GAP and w / 2 <= t <= span - w / 2:
+        e.update(text_placement="inside", text_shift=t - span / 2)
+    else:
+        tail = 0 if span >= w + 2 * (GAP + ARROW_L) else ARROW_L + GAP
+        e.update(text_placement="outside_left" if t < span / 2 else "outside_right",
+                 text_shift=max(0., max(-t, t - span) - tail - GAP - w / 2))
+
+
 def render(e: dict) -> Drawn:
     t = e["type"]
     d = Drawn()
     if t == "dim":
-        x1, y1, x2, y2, off = e["x1"], e["y1"], e["x2"], e["y2"], e.get("off", 8.0)
-        if e["kind"] == "horizontal":
-            ya = y1 + off
-            a, b = (x1, ya), (x2, ya)
-            sgn = 1 if ya >= max(y1, y2) else -1 if ya <= min(y1, y2) else 1
-            d.segs += [(x1, y1, x1, ya + sgn * EXT), (x2, y2, x2, ya + sgn * EXT)]
-            ang = 0.0
-        elif e["kind"] == "vertical":
-            xa = x1 + off
-            a, b = (xa, y1), (xa, y2)
-            sgn = 1 if xa >= max(x1, x2) else -1
-            d.segs += [(x1, y1, xa + sgn * EXT, y1), (x2, y2, xa + sgn * EXT, y2)]
-            ang = 90.0
-        else:
-            L = math.hypot(x2 - x1, y2 - y1) or 1.0
-            nx, ny = -(y2 - y1) / L, (x2 - x1) / L
-            a, b = (x1 + nx * off, y1 + ny * off), (x2 + nx * off, y2 + ny * off)
-            s = EXT if off >= 0 else -EXT
-            d.segs += [(x1, y1, a[0] + nx * s, a[1] + ny * s), (x2, y2, b[0] + nx * s, b[1] + ny * s)]
-            ang = math.degrees(math.atan2(y2 - y1, x2 - x1))
-        d.segs.append((*a, *b))
-        if math.dist(a, b) > 2 * ARROW_L + 0.5:
-            d.arrows += [_arrow(a, b), _arrow(b, a)]
-        else:  # мало места — стрелки снаружи
-            d.arrows += [_arrow(a, (2 * a[0] - b[0], 2 * a[1] - b[1])), _arrow(b, (2 * b[0] - a[0], 2 * b[1] - a[1]))]
-        up = _upright(ang)
-        r = math.radians(up)
-        mid = ((a[0] + b[0]) / 2 - math.sin(r) * 1.0, (a[1] + b[1]) / 2 + math.cos(r) * 1.0)
-        d.texts.append((*mid, TEXT_H, dim_text(e, linear_value(e)), up, "center"))
-    elif t in ("diadim", "raddim"):
+        return draw_linear(e)
+    if t in ("diadim", "raddim"):
         cx, cy, r, ang = e["cx"], e["cy"], e["r"], math.radians(e.get("ang", 45))
         u = (math.cos(ang), math.sin(ang))
         text = dim_text(e, (2 * r if t == "diadim" else r) * e.get("k", 1.0), "⌀" if t == "diadim" else "R")

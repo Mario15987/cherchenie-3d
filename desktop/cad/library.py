@@ -720,11 +720,11 @@ def bounds(entities: list[dict]) -> tuple[float, float, float, float]:
             for x1, y1, x2, y2 in d.segs:
                 xs += [x1, x2]
                 ys += [y1, y2]
-            for tx, ty, hh, s_, _, al in d.texts:
-                w = CHAR_W * hh * len(s_)
-                dx = {"center": -w / 2, "right": -w}.get(al, 0.0)
-                xs += [tx + dx, tx + dx + w]
-                ys += [ty, ty + hh]
+            from .dims import text_box
+            for text in d.texts:
+                for x, y in text_box(*text):
+                    xs.append(x)
+                    ys.append(y)
     if not xs:
         return 0.0, 0.0, 0.0, 0.0
     return min(xs), min(ys), max(xs), max(ys)
