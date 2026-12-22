@@ -123,7 +123,7 @@ def test_round_trip_history_and_exports(tmp_path):
     check_shaft(restored.drawing, .2)
     svg = to_svg(restored)
     dxf = to_dxf(restored).decode("cp1251")
-    assert "Ø40" in svg and "R2*" in svg
+    assert "⌀40" in svg and "R2*" in svg
     assert r"\U+00D840" in dxf and "R2*" in dxf
 
 

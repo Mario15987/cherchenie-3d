@@ -19,7 +19,11 @@ LAYER = {"main": "MAIN", "thin": "THIN", "hidden": "HIDDEN", "axis": "AXIS", "fo
          "axis_thick": "AXIS_THICK", "open": "SECTION", "zigzag": "BREAK"}
 
 
-def _items(project, entities, with_frame):
+# В GOST type A буква Ø (U+00D8) выглядит как Ш. Знак диаметра — U+2300.
+_SVG_PREFIXES = {"Ø": "⌀", "SØ": "S⌀"}
+
+
+def _items(project, entities, with_frame, *, svg=False):
     """Всё, что нужно нарисовать: (вид, данные). Вид: line / circle / arc / poly / solid / text."""
     for e in entities:
         st = e.get("style", "main")
@@ -41,13 +45,20 @@ def _items(project, entities, with_frame):
             for sg in hatch_segments(e):
                 yield "line", (sg, "thin")
         else:
+            text_kind = "text"
+            if svg and t == "dim" and e.get("prefix") in _SVG_PREFIXES:
+                # Только встроенный префикс, пока он отделён от текста и допуска.
+                e = {**e, "prefix": _SVG_PREFIXES[e["prefix"]]}
+                text_kind = "diameter_text"
+            elif svg and t == "diadim" and not e.get("text"):
+                text_kind = "diameter_text"  # render уже ставит ⌀
             d = render(e)
             for sg in d.segs:
                 yield "line", (sg, "thin")
             for tri in d.arrows:
                 yield "solid", (tri, "thin")
             for x, y, h, s, ang, align in d.texts:
-                yield "text", ((x, y, h, s, ang, align), "thin")
+                yield text_kind, ((x, y, h, s, ang, align), "thin")
     if with_frame and project.sheet():
         lines, texts = frame_geometry(project.frame, project)
         for x1, y1, x2, y2, kind in lines:
@@ -152,7 +163,7 @@ def to_svg(project, entities=None, bounds=None, with_frame=True) -> str:
         width *= project.eskd.get("s", 0.5) / 0.5     # толщина основной линии s из настроек ЕСКД
         return f'stroke-width="{width:.2f}"' + (f' stroke-dasharray="{" ".join(f"{d:g}" for d in dash)}"' if dash else "")
 
-    for kind, (data, st) in _items(project, entities, with_frame):
+    for kind, (data, st) in _items(project, entities, with_frame, svg=True):
         a = st_attr(st)
         if kind == "line":
             parts.append(f'<line x1="{data[0]:.3f}" y1="{Y(data[1]):.3f}" x2="{data[2]:.3f}" y2="{Y(data[3]):.3f}" {a}/>')
@@ -172,11 +183,15 @@ def to_svg(project, entities=None, bounds=None, with_frame=True) -> str:
                 parts.append(f'<path d="M{sx:.3f} {Y(sy):.3f} A{r:.3f} {r:.3f} 0 {1 if sweep > 180 else 0} 0 {ex:.3f} {Y(ey):.3f}" {a}/>')
         elif kind == "solid":
             parts.append('<polygon points="' + " ".join(f"{x:.3f},{Y(y):.3f}" for x, y in data) + '" fill="#000" stroke="none"/>')
-        elif kind == "text":
+        elif kind in ("text", "diameter_text"):
             x, y, hh, s, ang, align = data
+            fonts = "GOST type A, Arial, sans-serif"
+            if kind == "diameter_text":
+                # Подстановка по глифам: у Arial в Windows может отсутствовать U+2300.
+                fonts = "GOST type A, Arial, Segoe UI Symbol, sans-serif"
             anchor = {"center": "middle", "right": "end"}.get(align, "start")
             s = s.replace("&", "&amp;").replace("<", "&lt;")
-            parts.append(f'<text x="{x:.3f}" y="{Y(y):.3f}" font-size="{hh * 1.4:.2f}" font-family="GOST type A, Arial, sans-serif" font-style="italic" '
+            parts.append(f'<text x="{x:.3f}" y="{Y(y):.3f}" font-size="{hh * 1.4:.2f}" font-family="{fonts}" font-style="italic" '
                          f'text-anchor="{anchor}" fill="#000" stroke="none" transform="rotate({-ang:.2f} {x:.3f} {Y(y):.3f})">{s}</text>')
     parts.append("</g></svg>")
     return "\n".join(parts)
