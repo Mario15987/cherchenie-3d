@@ -204,6 +204,29 @@ class UITest(unittest.TestCase):
         v.click(300, 0)
         self.assertEqual(sum(e["type"] == "circle" and math.isclose(math.dist((e["cx"], e["cy"]), (300, 0)), 20) for e in self.w.project.entities), 4)
 
+    def test_hatch_click_selects_only_one_cell(self):
+        from PySide6.QtTest import QTest
+
+        for sheet in (False, True):
+            with self.subTest(sheet=sheet):
+                lines = [make_line(0, 0, 60, 0), make_line(60, 0, 60, 50),
+                         make_line(60, 50, 0, 50), make_line(0, 50, 0, 0),
+                         make_line(0, 25, 60, 25)]
+                self.put(lines, sheet=sheet)
+                v = self.tool("hatch", sheet=sheet)
+                v.fit_all()
+                for y in (10, 40):
+                    pos = v.mapFromScene(QPointF(30, y))
+                    QTest.mouseClick(v.viewport(), Qt.LeftButton, Qt.NoModifier, pos)
+                    h = v.target()[-1]
+                    self.assertEqual(h["type"], "hatch")
+                    ys = [p[1] for p in h["boundary"][0]]
+                    self.assertEqual((min(ys), max(ys)), (0, 25) if y < 25 else (25, 50))
+                self.w.undo()
+                self.assertEqual(len(v.target()), 6)
+                self.w.redo()
+                self.assertEqual(len(v.target()), 7)
+
     def test_hatch(self):
         self.put(make_rect(0, 0, 40, 30) + [make_circle(20, 15, 5)], sheet=True)
         for pattern in ("metal", "nonmetal", "concrete", "glass"):

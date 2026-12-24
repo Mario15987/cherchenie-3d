@@ -435,22 +435,137 @@ def point_in_polygon(p, poly) -> bool:
     return inside
 
 
-def polygon_area(poly) -> float:
+def _signed_area(poly):
     n = len(poly)
-    return abs(sum(poly[i][0] * poly[(i + 1) % n][1] - poly[(i + 1) % n][0] * poly[i][1] for i in range(n))) / 2
+    return sum(poly[i][0] * poly[(i + 1) % n][1] - poly[(i + 1) % n][0] * poly[i][1] for i in range(n)) / 2
+
+
+def polygon_area(poly) -> float:
+    return abs(_signed_area(poly))
+
+
+def _hatch_edges(curves):
+    """Временные рёбра для штриховки. Точки пересечения на дугах берём до аппроксимации."""
+    paths = []
+    for e in curves:
+        if e["type"] == "line":
+            points = [(e["x1"], e["y1"]), (e["x2"], e["y2"])]
+            if math.dist(*points) <= geo.TOL:
+                continue
+            xs, ys = zip(*points)
+            box = min(xs), max(xs), min(ys), max(ys)
+        else:
+            x, y, r = e["cx"], e["cy"], e["r"]
+            box = x-r, x+r, y-r, y+r
+            points = geo.circle_polygon(x, y, r) if e["type"] == "circle" else geo.tessellate_arc(e)
+        paths.append((box, e, points))
+
+    # Сравниваем только кривые, габариты которых перекрываются.
+    active = []
+    for box, e, points in sorted(paths, key=lambda item: item[0][0]):
+        active = [item for item in active if item[0][1] >= box[0] - geo.TOL]
+        for other_box, other, other_points in active:
+            if other_box[3] < box[2] - geo.TOL or box[3] < other_box[2] - geo.TOL:
+                continue
+            hits = geo.intersect(e, other)
+            if not hits and e["type"] == other["type"] == "line":
+                # У совпадающих сторон нет единственной точки пересечения.
+                hits = [p for p in points[:2] if geo.distance_to(other, *p) <= geo.TOL]
+                hits.extend(p for p in other_points[:2] if geo.distance_to(e, *p) <= geo.TOL)
+            points.extend(hits)
+            other_points.extend(hits)
+        active.append((box, e, points))
+
+    # Дуги на одной окружности могут иметь разный шаг аппроксимации.
+    # На общем участке нужны одинаковые вершины, включая точки пересечений.
+    circular = {}
+    for _, e, points in paths:
+        if e["type"] != "line":
+            circular.setdefault((e["cx"], e["cy"], e["r"]), []).append((e, points))
+    for group in circular.values():
+        if len(group) > 1:
+            samples = set(p for _, points in group for p in points)
+            for e, points in group:
+                points.extend(p for p in samples if geo._on_arc(e, *p))
+
+    for _, e, points in paths:
+        if e["type"] == "line":
+            points.sort(key=lambda p: _line_t(e, p))
+        else:
+            start = e.get("a0", 0.)
+            points.sort(key=lambda p: round((_ang(e, p) - start) % 360, 9) % 360)
+            if e["type"] == "circle" or arc_sweep(e) == 360.:
+                points.append(points[0])
+        yield from zip(points, points[1:])
+
+
+def _hatch_rings(curves):
+    """Обходим каждую сторону ребра, удерживая искомую область слева."""
+    coords = {}
+    neighbours = {}
+    for a, b in _hatch_edges(curves):
+        u, v = geo._key(a), geo._key(b)
+        if u == v:
+            continue
+        coords.setdefault(u, a)
+        coords.setdefault(v, b)
+        neighbours.setdefault(u, set()).add(v)
+        neighbours.setdefault(v, set()).add(u)
+
+    # В узле поворачиваем по часовой стрелке от обратного направления.
+    following = {}
+    for v, adjacent in neighbours.items():
+        around = sorted(adjacent, key=lambda u: math.atan2(u[1] - v[1], u[0] - v[0]))
+        for i, u in enumerate(around):
+            following[u, v] = around[i - 1]
+
+    for u, v in list(following):
+        if (u, v) not in following:
+            continue
+        path = [u]
+        positions = {u: 0}
+        while (u, v) in following:
+            nxt = following.pop((u, v))
+            if v in positions:
+                # Обход ответвления туда и обратно даёт два ребра без площади.
+                # Петля с отверстием, соединённая перемычкой, даёт отдельное кольцо.
+                index = positions[v]
+                ring = path[index:]
+                if len(ring) >= 3:
+                    yield [coords[key] for key in ring]
+                for key in ring[1:]:
+                    del positions[key]
+                del path[index + 1:]
+            else:
+                positions[v] = len(path)
+                path.append(v)
+            u, v = v, nxt
 
 
 def hatch_region(entities, point):
-    """Граница штриховки по точке внутри: наименьший замкнутый контур вокруг точки и контуры-отверстия в нём."""
-    polys = geo.contours([e for e in entities if e["type"] in CURVES and e["style"] in ("main", "thin")]).polygons
-    around = [p for p in polys if point_in_polygon(point, p)]
-    if not around:
+    """Выбираем грань под курсором и вычитаем только её непосредственные отверстия."""
+    curves = [e for e in entities if e["type"] in CURVES and e["style"] in ("main", "thin")]
+    outer = None
+    smallest = math.inf
+    clockwise = []
+    for ring in _hatch_rings(curves):
+        area = _signed_area(ring)
+        if area < 0:
+            clockwise.append((-area, ring))
+        elif 0 < area < smallest and point_in_polygon(point, ring):
+            outer, smallest = ring, area
+    if outer is None:
         raise ValueError("точка не внутри замкнутого контура")
-    outer = min(around, key=polygon_area)
-    holes = [p for p in polys if p is not outer and polygon_area(p) < polygon_area(outer)
-             and point_in_polygon(p[0], outer) and not point_in_polygon(point, p)]
-    # Только прямые отверстия: контур внутри другого отверстия — это «остров», его не вычитаем.
-    holes = [h for h in holes if not any(o is not h and point_in_polygon(h[0], o) for o in holes)]
+
+    # Внешний обход вложенного компонента охватывает все его ячейки целиком.
+    holes = []
+    for area, ring in sorted(clockwise, key=lambda pair: pair[0], reverse=True):
+        if area >= smallest or point_in_polygon(point, ring):
+            continue
+        a, b = ring[:2]
+        mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+        if point_in_polygon(mid, outer) and not any(point_in_polygon(mid, h) for h in holes):
+            holes.append(ring)
     return [outer, *holes]
 
 
